@@ -18,7 +18,7 @@ from datetime import datetime
 import cv2
 
 
-def main(camera_index=0, out_dir="captures"):
+def main(camera_index=2, out_dir="captures"):
 	os.makedirs(out_dir, exist_ok=True)
 
 	cap = cv2.VideoCapture(camera_index)

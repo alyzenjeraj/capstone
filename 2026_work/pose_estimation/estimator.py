@@ -1,32 +1,32 @@
 import cv2
 import numpy as np
+import json
+import os
 
 class UprightTPoseEstimator:
     def __init__(self, camera_matrix, dist_coeffs):
-        self.camera_matrix = camera_matrix
-        self.dist_coeffs = dist_coeffs
+        self.camera_matrix = np.array(camera_matrix, dtype=np.float32)
+        self.dist_coeffs = np.array(dist_coeffs, dtype=np.float32)
         
         # 3D Model Points (in cm)
         # Order: [Top-Middle, Top-Left, Top-Right, Bottom]
         self.model_points = np.array([
-            (0.0,   0.0, 0.0),  # Top-Middle (TM)
-            (-10.0, 0.0, 0.0),  # Top-Left (TL)
-            (10.0,  0.0, 0.0),  # Top-Right (TR)
-            (0.0, -15.0, 0.0)   # Bottom (B)
+            (0.0,   0.0, 0.0),  # Top-Middle (TM) - Origin
+            (-5.0, 0.0, 0.0),  # Top-Left (TL)
+            (5.0,  0.0, 0.0),  # Top-Right (TR)
+            (0.0, -10.0, 0.0)   # Bottom (B)
         ], dtype=np.float32)
 
+        # Axis lengths for visualization (5cm)
         self.axis_points = np.array([
             (5.0, 0, 0), (0, 5.0, 0), (0, 0, 5.0)
         ], dtype=np.float32)
 
     def get_refined_blobs(self, frame):
-        """Extracts and refines centroids of the 4 brightest points."""
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        
-        # 1. Masking
+        # Threshold: Adjust 245 based on your IR marker brightness
         _, mask = cv2.threshold(gray, 245, 255, cv2.THRESH_BINARY)
         
-        # 2. Blob Detection
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         
         centers = []
@@ -38,91 +38,89 @@ class UprightTPoseEstimator:
                     cY = M["m01"] / M["m00"]
                     centers.append([cX, cY])
         
-        # 3. Sub-pixel refinement for better drone stability
         if len(centers) == 4:
             centers = np.array(centers, dtype=np.float32)
             criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001)
-            centers = cv2.cornerSubPix(gray, centers, (5, 5), (-1, -1), criteria)
-            return centers
-        
+            return cv2.cornerSubPix(gray, centers, (5, 5), (-1, -1), criteria)
         return None
 
     def sort_t_points(self, points):
-        """
-        Sorts points into [Top-Middle, Top-Left, Top-Right, Bottom].
-        Logic: The 'Bottom' is the outlier furthest from the top row line.
-        """
         pts = np.array(points)
-        
-        # 1. Identify the Bottom point (the one with the largest Y in image space)
-        # Note: In OpenCV images, Y increases downwards.
+        # Bottom is the largest Y (downward in image)
         bottom_idx = np.argmax(pts[:, 1])
         bottom = pts[bottom_idx]
         
         top_row = np.delete(pts, bottom_idx, axis=0)
-        
-        # 2. Sort the top row by X-coordinate
-        # This gives us [Left, Middle, Right]
+        # Sort top row by X: [Left, Middle, Right]
         top_row = top_row[top_row[:, 0].argsort()]
         
-        top_left = top_row[0]
-        top_middle = top_row[1]
-        top_right = top_row[2]
-        
-        return np.array([top_middle, top_left, top_right, bottom], dtype=np.float32)
+        return np.array([top_row[1], top_row[0], top_row[2], bottom], dtype=np.float32)
 
     def process_frame(self, frame):
         centers = self.get_refined_blobs(frame)
-        
         if centers is not None:
             sorted_pts = self.sort_t_points(centers)
             
-            # 4. PnP Pipeline
             success, rvec, tvec = cv2.solvePnP(
-                self.model_points, 
-                sorted_pts, 
-                self.camera_matrix, 
-                self.dist_coeffs,
+                self.model_points, sorted_pts, 
+                self.camera_matrix, self.dist_coeffs, 
                 flags=cv2.SOLVEPNP_IPPE
             )
 
             if success:
-                # Output Results
-                rmat, _ = cv2.Rodrigues(rvec) # Convert vector to 3x3 matrix
-                print(f"Pos: {tvec.flatten()} | Rot: {rvec.flatten()}")
+                # Print results to console
+                t = tvec.flatten()
+                print(f"Distance: {np.linalg.norm(t):.2f}cm | X:{t[0]:.1f} Y:{t[1]:.1f} Z:{t[2]:.1f}")
                 
-                # Visual Overlay
-                img_pts, _ = cv2.projectPoints(
-                    self.axis_points, rvec, tvec, self.camera_matrix, self.dist_coeffs
-                )
-                origin = tuple(sorted_pts[0].ravel().astype(int)) # Draw at Top-Middle
-                
+                # Visuals
+                img_pts, _ = cv2.projectPoints(self.axis_points, rvec, tvec, self.camera_matrix, self.dist_coeffs)
+                origin = tuple(sorted_pts[0].ravel().astype(int))
                 img_pts = img_pts.astype(int)
-                cv2.line(frame, origin, tuple(img_pts[0].ravel()), (0, 0, 255), 2) # X
-                cv2.line(frame, origin, tuple(img_pts[1].ravel()), (0, 255, 0), 2) # Y
-                cv2.line(frame, origin, tuple(img_pts[2].ravel()), (255, 0, 0), 2) # Z
                 
-                # Label markers for debugging
+                cv2.line(frame, origin, tuple(img_pts[0].ravel()), (0, 0, 255), 2) # X-Red
+                cv2.line(frame, origin, tuple(img_pts[1].ravel()), (0, 255, 0), 2) # Y-Green
+                cv2.line(frame, origin, tuple(img_pts[2].ravel()), (255, 0, 0), 2) # Z-Blue
+                
                 for i, pt in enumerate(sorted_pts):
-                    cv2.putText(frame, str(i), tuple(pt.astype(int)), 
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 0), 2)
-
+                    cv2.circle(frame, tuple(pt.astype(int)), 5, (255, 255, 0), -1)
+        
         return frame
 
-# Initialization using typical RealSense D435 params (Full HD)
-# camera_matrix = np.array([[1380, 0, 960], [0, 1380, 540], [0, 0, 1]], dtype=np.float32)
-# dist_coeffs = np.zeros((4, 1)) # RealSense is often pre-rectified
+def load_calibration(path="camera_params.json"):
+    if os.path.exists(path):
+        with open(path, "r") as f:
+            data = json.load(f)
+            print("Intrinsics Loaded from JSON")
+            return np.array(data["camera_matrix"]), np.array(data["dist_coeff"])
+    else:
+        print("Warning: Calibration file not found. Using generic 720p guesses.")
+        K = np.array([[1000, 0, 640], [0, 1000, 360], [0, 0, 1]])
+        D = np.zeros((5, 1))
+        return K, D
 
-# estimator = UprightTPoseEstimator(camera_matrix, dist_coeffs)
+if __name__ == "__main__":
+    K, D = load_calibration()
+    estimator = UprightTPoseEstimator(K, D)
+    
+    cap = cv2.VideoCapture(2) # 0 is usually the built-in webcam or first USB camera
+    
+    if not cap.isOpened():
+        print("Error: Could not open video source.")
+        exit()
 
-import json
+    print("Starting Pose Estimation. Press 'q' to quit.")
 
-with open("camera_params.json", "r") as f:
-    data = json.load(f)
-    K = np.array(data["camera_matrix"])
-    D = np.array(data["dist_coeff"])
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            break
 
-# Initialize your estimator with these real values
-estimator = UprightTPoseEstimator(K, D)
+        output_frame = estimator.process_frame(frame)
+        
+        cv2.imshow("Drone Vision - Backpack Tracking", output_frame)
+        
+        if cv2.waitKey(1) & 0xFF == ord('q'):
+            break
 
-# ... (Standard cv2.VideoCapture loop as in previous block)
+    cap.release()
+    cv2.destroyAllWindows()
