@@ -110,9 +110,19 @@ class UprightTPoseEstimator:
         return frame
 
 # Initialization using typical RealSense D435 params (Full HD)
-camera_matrix = np.array([[1380, 0, 960], [0, 1380, 540], [0, 0, 1]], dtype=np.float32)
-dist_coeffs = np.zeros((4, 1)) # RealSense is often pre-rectified
+# camera_matrix = np.array([[1380, 0, 960], [0, 1380, 540], [0, 0, 1]], dtype=np.float32)
+# dist_coeffs = np.zeros((4, 1)) # RealSense is often pre-rectified
 
-estimator = UprightTPoseEstimator(camera_matrix, dist_coeffs)
+# estimator = UprightTPoseEstimator(camera_matrix, dist_coeffs)
+
+import json
+
+with open("camera_params.json", "r") as f:
+    data = json.load(f)
+    K = np.array(data["camera_matrix"])
+    D = np.array(data["dist_coeff"])
+
+# Initialize your estimator with these real values
+estimator = UprightTPoseEstimator(K, D)
 
 # ... (Standard cv2.VideoCapture loop as in previous block)

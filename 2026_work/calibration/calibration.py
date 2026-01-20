@@ -77,4 +77,4 @@ class CameraCalibrator:
 if __name__ == "__main__":
     # Adjust (9, 6) to your specific board's internal corners
     calib = CameraCalibrator(board_shape=(9, 6), square_size=2.5)
-    calib.calibrate("calibration_images")
+    calib.calibrate("captures")
