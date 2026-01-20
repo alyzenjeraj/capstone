@@ -13,7 +13,7 @@ class UprightTPoseEstimator:
             (0.0,   0.0, 0.0),  # Top-Middle (TM) - Origin
             (-5.0,  0.0, 0.0),  # Top-Left (TL)
             (5.0,   0.0, 0.0),  # Top-Right (TR)
-            (0.0, -10.0, 0.0)   # Bottom (B)
+            (0.0, 10.0, 0.0)   # Bottom (B)
         ], dtype=np.float32)
 
         self.axis_points = np.array([
@@ -45,6 +45,7 @@ class UprightTPoseEstimator:
 
         # Print blob count to console for debugging
         if len(centers) != 4:
+            return None, None, None
             cv2.putText(frame, f"Blobs detected: {len(centers)} (Need 4)", (20, 40), 
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
         
@@ -57,22 +58,73 @@ class UprightTPoseEstimator:
             
             # Sort
             sorted_pts = self.sort_t_points(refined_pts)
+
+            # ---- DEBUG VISUALIZATION OF PnP POINT ORDER ----
+            labels = [
+                "1: TM (origin)",
+                "2: TL",
+                "3: TR",
+                "4: B"
+            ]
+
+            colors = [
+                (0, 0, 255),    # Red
+                (0, 255, 0),    # Green
+                (255, 0, 0),    # Blue
+                (0, 255, 255)   # Yellow
+            ]
+
+            for i, pt in enumerate(sorted_pts):
+                x, y = int(pt[0]), int(pt[1])
+
+                # draw point
+                cv2.circle(debug_blob_frame, (x, y), 6, colors[i], -1)
+
+                # draw label slightly offset so it doesn't overlap the dot
+                cv2.putText(
+                    debug_blob_frame,
+                    labels[i],
+                    (x + 8, y - 8),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.5,
+                    colors[i],
+                    2
+                )
             
             success, rvec, tvec = cv2.solvePnP(
                 self.model_points, sorted_pts, 
                 self.camera_matrix, self.dist_coeffs, 
-                flags=cv2.SOLVEPNP_IPPE
+                flags=cv2.SOLVEPNP_SQPNP 
             )
 
             if success:
+                print("SUCCESSFUL")
                 # Visuals for the main frame
-                img_pts, _ = cv2.projectPoints(self.axis_points, rvec, tvec, self.camera_matrix, self.dist_coeffs)
-                origin = tuple(sorted_pts[0].ravel().astype(int))
-                img_pts = img_pts.astype(int)
-                
-                cv2.line(frame, origin, tuple(img_pts[0].ravel()), (0, 0, 255), 3) # X
-                cv2.line(frame, origin, tuple(img_pts[1].ravel()), (0, 255, 0), 3) # Y
-                cv2.line(frame, origin, tuple(img_pts[2].ravel()), (255, 0, 0), 3) # Z
+                # img_pts, _ = cv2.projectPoints(self.axis_points, rvec, tvec, self.camera_matrix, self.dist_coeffs)
+                # origin = tuple(map(int, sorted_pts[0]))
+
+                # img_pts = img_pts.reshape(-1, 2)
+
+                # x_axis = tuple(map(int, img_pts[0]))
+                # y_axis = tuple(map(int, img_pts[1]))
+                # z_axis = tuple(map(int, img_pts[2]))
+
+                # cv2.line(frame, origin, x_axis, (0, 0, 255), 3)  # X
+                # cv2.line(frame, origin, y_axis, (0, 255, 0), 3)  # Y
+                # cv2.line(frame, origin, z_axis, (255, 0, 0), 3)  # Z
+
+                axis_length = 5.0  # same units as your model points (cm)
+
+                cv2.drawFrameAxes(
+                    frame,
+                    self.camera_matrix,
+                    self.dist_coeffs,
+                    rvec,
+                    tvec,
+                    axis_length,
+                    3
+                )
+
                 
                 for i, pt in enumerate(sorted_pts):
                     cv2.putText(frame, str(i), tuple(pt.astype(int)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
@@ -109,11 +161,13 @@ if __name__ == "__main__":
         t_val = cv2.getTrackbarPos("Threshold", "Tuning")
         
         main_out, mask_out, blob_out = estimator.process_frame(frame, t_val)
+
+        if main_out is not None:
         
         # Show all 3 views
-        cv2.imshow("1. Binary Mask (Adjust Threshold)", mask_out)
-        cv2.imshow("2. Detected Blobs", blob_out)
-        cv2.imshow("3. Final Pose", main_out)
+            cv2.imshow("1. Binary Mask (Adjust Threshold)", mask_out)
+            cv2.imshow("2. Detected Blobs", blob_out)
+            cv2.imshow("3. Final Pose", main_out)
         
         if cv2.waitKey(1) & 0xFF == ord('q'): break
 
