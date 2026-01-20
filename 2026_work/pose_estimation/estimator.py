@@ -9,57 +9,54 @@ class UprightTPoseEstimator:
         self.dist_coeffs = np.array(dist_coeffs, dtype=np.float32)
         
         # 3D Model Points (in cm)
-        # Order: [Top-Middle, Top-Left, Top-Right, Bottom]
         self.model_points = np.array([
             (0.0,   0.0, 0.0),  # Top-Middle (TM) - Origin
-            (-5.0, 0.0, 0.0),  # Top-Left (TL)
-            (5.0,  0.0, 0.0),  # Top-Right (TR)
+            (-5.0,  0.0, 0.0),  # Top-Left (TL)
+            (5.0,   0.0, 0.0),  # Top-Right (TR)
             (0.0, -10.0, 0.0)   # Bottom (B)
         ], dtype=np.float32)
 
-        # Axis lengths for visualization (5cm)
         self.axis_points = np.array([
             (5.0, 0, 0), (0, 5.0, 0), (0, 0, 5.0)
         ], dtype=np.float32)
 
-    def get_refined_blobs(self, frame):
+    def process_frame(self, frame, thresh_val):
+        # 1. Pre-processing
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        # Threshold: Adjust 245 based on your IR marker brightness
-        _, mask = cv2.threshold(gray, 245, 255, cv2.THRESH_BINARY)
         
+        # 2. Thresholding (Intermediary 1)
+        _, mask = cv2.threshold(gray, thresh_val, 255, cv2.THRESH_BINARY)
+        
+        # 3. Blob detection
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         
         centers = []
+        # Draw all found contours on a debug frame (Intermediary 2)
+        debug_blob_frame = frame.copy()
         for cnt in contours:
-            if cv2.contourArea(cnt) > 2:
+            area = cv2.contourArea(cnt)
+            if area > 1: # Low threshold for distant markers
                 M = cv2.moments(cnt)
                 if M["m00"] != 0:
                     cX = M["m10"] / M["m00"]
                     cY = M["m01"] / M["m00"]
                     centers.append([cX, cY])
+                    cv2.circle(debug_blob_frame, (int(cX), int(cY)), 5, (0, 255, 255), 1)
+
+        # Print blob count to console for debugging
+        if len(centers) != 4:
+            cv2.putText(frame, f"Blobs detected: {len(centers)} (Need 4)", (20, 40), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
         
+        # 4. PnP Calculation
         if len(centers) == 4:
             centers = np.array(centers, dtype=np.float32)
+            # Refine
             criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001)
-            return cv2.cornerSubPix(gray, centers, (5, 5), (-1, -1), criteria)
-        return None
-
-    def sort_t_points(self, points):
-        pts = np.array(points)
-        # Bottom is the largest Y (downward in image)
-        bottom_idx = np.argmax(pts[:, 1])
-        bottom = pts[bottom_idx]
-        
-        top_row = np.delete(pts, bottom_idx, axis=0)
-        # Sort top row by X: [Left, Middle, Right]
-        top_row = top_row[top_row[:, 0].argsort()]
-        
-        return np.array([top_row[1], top_row[0], top_row[2], bottom], dtype=np.float32)
-
-    def process_frame(self, frame):
-        centers = self.get_refined_blobs(frame)
-        if centers is not None:
-            sorted_pts = self.sort_t_points(centers)
+            refined_pts = cv2.cornerSubPix(gray, centers, (5, 5), (-1, -1), criteria)
+            
+            # Sort
+            sorted_pts = self.sort_t_points(refined_pts)
             
             success, rvec, tvec = cv2.solvePnP(
                 self.model_points, sorted_pts, 
@@ -68,59 +65,57 @@ class UprightTPoseEstimator:
             )
 
             if success:
-                # Print results to console
-                t = tvec.flatten()
-                print(f"Distance: {np.linalg.norm(t):.2f}cm | X:{t[0]:.1f} Y:{t[1]:.1f} Z:{t[2]:.1f}")
-                
-                # Visuals
+                # Visuals for the main frame
                 img_pts, _ = cv2.projectPoints(self.axis_points, rvec, tvec, self.camera_matrix, self.dist_coeffs)
                 origin = tuple(sorted_pts[0].ravel().astype(int))
                 img_pts = img_pts.astype(int)
                 
-                cv2.line(frame, origin, tuple(img_pts[0].ravel()), (0, 0, 255), 2) # X-Red
-                cv2.line(frame, origin, tuple(img_pts[1].ravel()), (0, 255, 0), 2) # Y-Green
-                cv2.line(frame, origin, tuple(img_pts[2].ravel()), (255, 0, 0), 2) # Z-Blue
+                cv2.line(frame, origin, tuple(img_pts[0].ravel()), (0, 0, 255), 3) # X
+                cv2.line(frame, origin, tuple(img_pts[1].ravel()), (0, 255, 0), 3) # Y
+                cv2.line(frame, origin, tuple(img_pts[2].ravel()), (255, 0, 0), 3) # Z
                 
                 for i, pt in enumerate(sorted_pts):
-                    cv2.circle(frame, tuple(pt.astype(int)), 5, (255, 255, 0), -1)
-        
-        return frame
+                    cv2.putText(frame, str(i), tuple(pt.astype(int)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
 
-def load_calibration(path="camera_params.json"):
-    if os.path.exists(path):
-        with open(path, "r") as f:
-            data = json.load(f)
-            print("Intrinsics Loaded from JSON")
-            return np.array(data["camera_matrix"]), np.array(data["dist_coeff"])
-    else:
-        print("Warning: Calibration file not found. Using generic 720p guesses.")
-        K = np.array([[1000, 0, 640], [0, 1000, 360], [0, 0, 1]])
-        D = np.zeros((5, 1))
-        return K, D
+        return frame, mask, debug_blob_frame
+
+    def sort_t_points(self, points):
+        pts = np.array(points)
+        bottom_idx = np.argmax(pts[:, 1])
+        bottom = pts[bottom_idx]
+        top_row = np.delete(pts, bottom_idx, axis=0)
+        top_row = top_row[top_row[:, 0].argsort()]
+        return np.array([top_row[1], top_row[0], top_row[2], bottom], dtype=np.float32)
+
+def nothing(x): pass
 
 if __name__ == "__main__":
-    K, D = load_calibration()
+    # Load your specific calibration
+    with open("camera_params.json", "r") as f:
+        data = json.load(f)
+        K, D = np.array(data["camera_matrix"]), np.array(data["dist_coeff"])
+    
     estimator = UprightTPoseEstimator(K, D)
+    cap = cv2.VideoCapture(2)
     
-    cap = cv2.VideoCapture(2) # 0 is usually the built-in webcam or first USB camera
-    
-    if not cap.isOpened():
-        print("Error: Could not open video source.")
-        exit()
-
-    print("Starting Pose Estimation. Press 'q' to quit.")
+    # Create a tuning window
+    cv2.namedWindow("Tuning")
+    cv2.createTrackbar("Threshold", "Tuning", 200, 255, nothing)
 
     while True:
         ret, frame = cap.read()
-        if not ret:
-            break
+        if not ret: break
 
-        output_frame = estimator.process_frame(frame)
+        t_val = cv2.getTrackbarPos("Threshold", "Tuning")
         
-        cv2.imshow("Drone Vision - Backpack Tracking", output_frame)
+        main_out, mask_out, blob_out = estimator.process_frame(frame, t_val)
         
-        if cv2.waitKey(1) & 0xFF == ord('q'):
-            break
+        # Show all 3 views
+        cv2.imshow("1. Binary Mask (Adjust Threshold)", mask_out)
+        cv2.imshow("2. Detected Blobs", blob_out)
+        cv2.imshow("3. Final Pose", main_out)
+        
+        if cv2.waitKey(1) & 0xFF == ord('q'): break
 
     cap.release()
     cv2.destroyAllWindows()
