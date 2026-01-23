@@ -1,41 +1,38 @@
+import time
+import json
 import cv2
 import numpy as np
-import json
-import os
+from picamera2 import Picamera2
+
 
 class UprightTPoseEstimator:
     def __init__(self, camera_matrix, dist_coeffs):
         self.camera_matrix = np.array(camera_matrix, dtype=np.float32)
         self.dist_coeffs = np.array(dist_coeffs, dtype=np.float32)
-        
-        # 3D Model Points (in cm)
+
+        # 3D Model Points (cm)
         self.model_points = np.array([
-            (0.0,   0.0, 0.0),  # Top-Middle (TM) - Origin
-            (-5.0,  0.0, 0.0),  # Top-Left (TL)
-            (5.0,   0.0, 0.0),  # Top-Right (TR)
-            (0.0, 10.0, 0.0)   # Bottom (B)
+            (0.0,   0.0, 0.0),   # Top-Middle (TM) - Origin
+            (-5.0,  0.0, 0.0),   # Top-Left (TL)
+            (5.0,   0.0, 0.0),   # Top-Right (TR)
+            (0.0, 10.0, 0.0)     # Bottom (B)
         ], dtype=np.float32)
 
-        self.axis_points = np.array([
-            (5.0, 0, 0), (0, 5.0, 0), (0, 0, 5.0)
-        ], dtype=np.float32)
+    def process_frame(self, frame_bgr, thresh_val):
+        gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
 
-    def process_frame(self, frame, thresh_val):
-        # 1. Pre-processing
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        
-        # 2. Thresholding (Intermediary 1)
+        # Binary mask
         _, mask = cv2.threshold(gray, thresh_val, 255, cv2.THRESH_BINARY)
-        
-        # 3. Blob detection
+
+        # Find blobs via contours
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        
+
         centers = []
-        # Draw all found contours on a debug frame (Intermediary 2)
-        debug_blob_frame = frame.copy()
+        debug_blob_frame = frame_bgr.copy()
+
         for cnt in contours:
             area = cv2.contourArea(cnt)
-            if area > 1: # Low threshold for distant markers
+            if area > 1:
                 M = cv2.moments(cnt)
                 if M["m00"] != 0:
                     cX = M["m10"] / M["m00"]
@@ -43,133 +40,138 @@ class UprightTPoseEstimator:
                     centers.append([cX, cY])
                     cv2.circle(debug_blob_frame, (int(cX), int(cY)), 5, (0, 255, 255), 1)
 
-        # Print blob count to console for debugging
+        # If not exactly 4 points, return debug views anyway
         if len(centers) != 4:
-            return None, None, None
-            cv2.putText(frame, f"Blobs detected: {len(centers)} (Need 4)", (20, 40), 
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
-        
-        # 4. PnP Calculation
-        if len(centers) == 4:
-            centers = np.array(centers, dtype=np.float32)
-            # Refine
-            criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001)
-            refined_pts = cv2.cornerSubPix(gray, centers, (5, 5), (-1, -1), criteria)
-            
-            # Sort
-            sorted_pts = self.sort_t_points(refined_pts)
+            cv2.putText(
+                debug_blob_frame,
+                f"Blobs: {len(centers)} (need 4)",
+                (20, 40),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7,
+                (0, 0, 255),
+                2
+            )
+            return None, mask, debug_blob_frame
 
-            # ---- DEBUG VISUALIZATION OF PnP POINT ORDER ----
-            labels = [
-                "1: TM (origin)",
-                "2: TL",
-                "3: TR",
-                "4: B"
-            ]
+        centers = np.array(centers, dtype=np.float32)
 
-            colors = [
-                (0, 0, 255),    # Red
-                (0, 255, 0),    # Green
-                (255, 0, 0),    # Blue
-                (0, 255, 255)   # Yellow
-            ]
+        # cornerSubPix expects shape (N,1,2)
+        corners_in = centers.reshape(-1, 1, 2)
 
-            for i, pt in enumerate(sorted_pts):
-                x, y = int(pt[0]), int(pt[1])
+        criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001)
+        refined = cv2.cornerSubPix(gray, corners_in, (5, 5), (-1, -1), criteria)
+        refined_pts = refined.reshape(-1, 2)
 
-                # draw point
-                cv2.circle(debug_blob_frame, (x, y), 6, colors[i], -1)
+        sorted_pts = self.sort_t_points(refined_pts)
 
-                # draw label slightly offset so it doesn't overlap the dot
-                cv2.putText(
-                    debug_blob_frame,
-                    labels[i],
-                    (x + 8, y - 8),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.5,
-                    colors[i],
-                    2
-                )
-            
-            success, rvec, tvec = cv2.solvePnP(
-                self.model_points, sorted_pts, 
-                self.camera_matrix, self.dist_coeffs, 
-                flags=cv2.SOLVEPNP_SQPNP 
+        # Debug point ordering
+        labels = ["1: TM (origin)", "2: TL", "3: TR", "4: B"]
+        colors = [(0, 0, 255), (0, 255, 0), (255, 0, 0), (0, 255, 255)]
+
+        for i, pt in enumerate(sorted_pts):
+            x, y = int(pt[0]), int(pt[1])
+            cv2.circle(debug_blob_frame, (x, y), 6, colors[i], -1)
+            cv2.putText(
+                debug_blob_frame, labels[i], (x + 8, y - 8),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.5, colors[i], 2
             )
 
-            if success:
-                print("SUCCESSFUL")
-                # Visuals for the main frame
-                # img_pts, _ = cv2.projectPoints(self.axis_points, rvec, tvec, self.camera_matrix, self.dist_coeffs)
-                # origin = tuple(map(int, sorted_pts[0]))
+        success, rvec, tvec = cv2.solvePnP(
+            self.model_points,
+            sorted_pts,
+            self.camera_matrix,
+            self.dist_coeffs,
+            flags=cv2.SOLVEPNP_SQPNP
+        )
 
-                # img_pts = img_pts.reshape(-1, 2)
+        out = frame_bgr.copy()
+        if success:
+            axis_length = 5.0
+            cv2.drawFrameAxes(out, self.camera_matrix, self.dist_coeffs, rvec, tvec, axis_length, 3)
 
-                # x_axis = tuple(map(int, img_pts[0]))
-                # y_axis = tuple(map(int, img_pts[1]))
-                # z_axis = tuple(map(int, img_pts[2]))
-
-                # cv2.line(frame, origin, x_axis, (0, 0, 255), 3)  # X
-                # cv2.line(frame, origin, y_axis, (0, 255, 0), 3)  # Y
-                # cv2.line(frame, origin, z_axis, (255, 0, 0), 3)  # Z
-
-                axis_length = 5.0  # same units as your model points (cm)
-
-                cv2.drawFrameAxes(
-                    frame,
-                    self.camera_matrix,
-                    self.dist_coeffs,
-                    rvec,
-                    tvec,
-                    axis_length,
-                    3
+            for i, pt in enumerate(sorted_pts):
+                cv2.putText(
+                    out, str(i), tuple(pt.astype(int)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2
                 )
+        else:
+            cv2.putText(out, "solvePnP failed", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
 
-                
-                for i, pt in enumerate(sorted_pts):
-                    cv2.putText(frame, str(i), tuple(pt.astype(int)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
+        return out, mask, debug_blob_frame
 
-        return frame, mask, debug_blob_frame
-
-    def sort_t_points(self, points):
-        pts = np.array(points)
-        bottom_idx = np.argmax(pts[:, 1])
+    def sort_t_points(self, points_4x2):
+        """
+        Your original logic:
+        - bottom = max y
+        - remaining 3 are "top row", sorted by x
+        - return [middle_x, left_x, right_x, bottom]
+        """
+        pts = np.array(points_4x2, dtype=np.float32)
+        bottom_idx = int(np.argmax(pts[:, 1]))
         bottom = pts[bottom_idx]
+
         top_row = np.delete(pts, bottom_idx, axis=0)
-        top_row = top_row[top_row[:, 0].argsort()]
+        top_row = top_row[top_row[:, 0].argsort()]  # left, middle, right by x
+
+        # TM is the middle of the three by x
         return np.array([top_row[1], top_row[0], top_row[2], bottom], dtype=np.float32)
 
-def nothing(x): pass
+
+def nothing(x):
+    pass
+
+
+class PiCameraFrameSource:
+    def __init__(self, size=(640, 480), fps=30):
+        self.picam2 = Picamera2()
+        config = self.picam2.create_video_configuration(
+            main={"size": size, "format": "RGB888"},
+            controls={"FrameRate": fps},
+        )
+        self.picam2.configure(config)
+        self.picam2.start()
+        time.sleep(0.5)
+
+    def read(self):
+        rgb = self.picam2.capture_array()
+        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        return True, bgr
+
+    def release(self):
+        self.picam2.stop()
+
 
 if __name__ == "__main__":
-    # Load your specific calibration
     with open("camera_params.json", "r") as f:
         data = json.load(f)
         K, D = np.array(data["camera_matrix"]), np.array(data["dist_coeff"])
-    
+
     estimator = UprightTPoseEstimator(K, D)
-    cap = cv2.VideoCapture(2)
-    
-    # Create a tuning window
+
+    cam = PiCameraFrameSource(size=(640, 480), fps=30)
+
     cv2.namedWindow("Tuning")
     cv2.createTrackbar("Threshold", "Tuning", 200, 255, nothing)
 
-    while True:
-        ret, frame = cap.read()
-        if not ret: break
+    try:
+        while True:
+            ret, frame = cam.read()
+            if not ret:
+                break
 
-        t_val = cv2.getTrackbarPos("Threshold", "Tuning")
-        
-        main_out, mask_out, blob_out = estimator.process_frame(frame, t_val)
+            t_val = cv2.getTrackbarPos("Threshold", "Tuning")
+            main_out, mask_out, blob_out = estimator.process_frame(frame, t_val)
 
-        if main_out is not None:
-        
-        # Show all 3 views
-            cv2.imshow("1. Binary Mask (Adjust Threshold)", mask_out)
-            cv2.imshow("2. Detected Blobs", blob_out)
-            cv2.imshow("3. Final Pose", main_out)
-        
-        if cv2.waitKey(1) & 0xFF == ord('q'): break
+            # Always show debug views (mask/blob) so you can tune threshold even if pose fails
+            if mask_out is not None:
+                cv2.imshow("1. Binary Mask (Adjust Threshold)", mask_out)
+            if blob_out is not None:
+                cv2.imshow("2. Detected Blobs", blob_out)
+            if main_out is not None:
+                cv2.imshow("3. Final Pose", main_out)
 
-    cap.release()
-    cv2.destroyAllWindows()
+            if cv2.waitKey(1) & 0xFF == ord('q'):
+                break
+    finally:
+        cam.release()
+        cv2.destroyAllWindows()
