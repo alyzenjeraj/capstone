@@ -34,6 +34,7 @@ class UprightTPoseEstimator:
 
         centers = []
         areas = []
+        circularities = []
         debug_blob_frame = frame.copy()
         for cnt in contours:
             area = cv2.contourArea(cnt)
@@ -44,6 +45,12 @@ class UprightTPoseEstimator:
                     cY = M["m01"] / M["m00"]
                     centers.append([cX, cY])
                     areas.append(area)
+                    peri = cv2.arcLength(cnt, True)
+                    if peri > 0:
+                        circularity = 4.0 * np.pi * area / (peri * peri)
+                    else:
+                        circularity = 0.0
+                    circularities.append(circularity)
                     cv2.circle(debug_blob_frame, (int(cX), int(cY)), 5, (0, 255, 255), 1)
         # return frame, mask, debug_blob_frame
         # Need exactly 4 blobs
@@ -54,7 +61,8 @@ class UprightTPoseEstimator:
         # 4. Select best 4 candidates in upside-down T formation
         centers = np.array(centers, dtype=np.float32)
         areas = np.array(areas, dtype=np.float32)
-        selected = self.select_t_points(centers, areas)
+        circularities = np.array(circularities, dtype=np.float32)
+        selected = self.select_t_points(centers, areas, circularities)
         if selected is None:
             return None, None, None
         centers = selected
@@ -115,11 +123,18 @@ class UprightTPoseEstimator:
         bar_row = bar_row[bar_row[:, 0].argsort()]
         return np.array([bar_row[1], bar_row[0], bar_row[2], stem], dtype=np.float32)
 
-    def select_t_points(self, centers, areas, max_candidates=12):
+    def select_t_points(self, centers, areas, circularities, max_candidates=12, min_circularity=0.45):
         if centers.shape[0] < 4:
             return None
 
-        # Keep only the strongest blobs to limit combinatorics.
+        # Prefer roughly circular blobs and keep only the strongest candidates.
+        if circularities is not None and circularities.shape[0] == centers.shape[0]:
+            valid = circularities >= min_circularity
+            if np.count_nonzero(valid) >= 4:
+                centers = centers[valid]
+                areas = areas[valid]
+                circularities = circularities[valid]
+
         if centers.shape[0] > max_candidates:
             idx = np.argsort(areas)[-max_candidates:]
             centers = centers[idx]
