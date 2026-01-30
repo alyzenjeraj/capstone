@@ -2,6 +2,7 @@ import cv2
 import numpy as np
 import json
 import os
+import itertools
 
 class UprightTPoseEstimator:
     def __init__(self, camera_matrix, dist_coeffs):
@@ -32,6 +33,7 @@ class UprightTPoseEstimator:
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
         centers = []
+        areas = []
         debug_blob_frame = frame.copy()
         for cnt in contours:
             area = cv2.contourArea(cnt)
@@ -41,15 +43,21 @@ class UprightTPoseEstimator:
                     cX = M["m10"] / M["m00"]
                     cY = M["m01"] / M["m00"]
                     centers.append([cX, cY])
+                    areas.append(area)
                     cv2.circle(debug_blob_frame, (int(cX), int(cY)), 5, (0, 255, 255), 1)
         # return frame, mask, debug_blob_frame
         # Need exactly 4 blobs
-        if len(centers) != 4:
+        if len(centers) < 4:
             print(f"Detected {len(centers)} blobs, need 4.")
             return None, None, None
 
-        # 4. PnP Calculation
+        # 4. Select best 4 candidates in upside-down T formation
         centers = np.array(centers, dtype=np.float32)
+        areas = np.array(areas, dtype=np.float32)
+        selected = self.select_t_points(centers, areas)
+        if selected is None:
+            return None, None, None
+        centers = selected
 
         # Refine
         criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001)
@@ -106,6 +114,57 @@ class UprightTPoseEstimator:
         bar_row = np.delete(pts, stem_idx, axis=0)
         bar_row = bar_row[bar_row[:, 0].argsort()]
         return np.array([bar_row[1], bar_row[0], bar_row[2], stem], dtype=np.float32)
+
+    def select_t_points(self, centers, areas, max_candidates=12):
+        if centers.shape[0] < 4:
+            return None
+
+        # Keep only the strongest blobs to limit combinatorics.
+        if centers.shape[0] > max_candidates:
+            idx = np.argsort(areas)[-max_candidates:]
+            centers = centers[idx]
+
+        best_score = None
+        best_combo = None
+
+        for combo in itertools.combinations(range(centers.shape[0]), 4):
+            pts = centers[list(combo)]
+
+            # Upside-down T: stem is highest point (min Y).
+            stem_idx = np.argmin(pts[:, 1])
+            stem = pts[stem_idx]
+            bar = np.delete(pts, stem_idx, axis=0)
+
+            # Bar should be roughly horizontal.
+            bar_y = bar[:, 1]
+            bar_y_std = np.std(bar_y)
+
+            # Stem should be centered over the bar and above it.
+            bar_x_center = np.mean(bar[:, 0])
+            stem_x_offset = abs(stem[0] - bar_x_center)
+            stem_above = np.mean(bar[:, 1]) - stem[1]
+
+            # Bar should have some width.
+            bar_width = np.ptp(bar[:, 0])
+
+            if stem_above <= 2.0 or bar_width <= 6.0:
+                continue
+
+            # Score: lower is better.
+            score = (
+                bar_y_std * 2.0 +
+                stem_x_offset * 0.5 +
+                1.0 / (stem_above + 1e-3)
+            )
+
+            if best_score is None or score < best_score:
+                best_score = score
+                best_combo = pts
+
+        if best_combo is None:
+            return None
+
+        return best_combo.astype(np.float32)
 
 def nothing(x):
     pass
