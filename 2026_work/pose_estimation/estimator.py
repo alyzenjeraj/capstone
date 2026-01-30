@@ -9,11 +9,12 @@ class UprightTPoseEstimator:
         self.dist_coeffs = np.array(dist_coeffs, dtype=np.float32)
 
         # 3D Model Points (in cm)
+        # Upside-down T: stem point is above the horizontal bar in image coords.
         self.model_points = np.array([
-            (0.0,   0.0, 0.0),  # Top-Middle (TM) - Origin
-            (-5.0,  0.0, 0.0),  # Top-Left (TL)
-            (5.0,   0.0, 0.0),  # Top-Right (TR)
-            (0.0, 10.0, 0.0)    # Bottom (B)
+            (0.0,   0.0, 0.0),   # Bar-Middle (BM) - Origin
+            (-5.0,  0.0, 0.0),   # Bar-Left (BL)
+            (5.0,   0.0, 0.0),   # Bar-Right (BR)
+            (0.0, -10.0, 0.0)    # Stem-Top (ST)
         ], dtype=np.float32)
 
         self.axis_points = np.array([
@@ -58,7 +59,7 @@ class UprightTPoseEstimator:
         sorted_pts = self.sort_t_points(refined_pts)
 
         # ---- DEBUG VISUALIZATION OF PnP POINT ORDER ----
-        labels = ["1: TM (origin)", "2: TL", "3: TR", "4: B"]
+        labels = ["1: BM (origin)", "2: BL", "3: BR", "4: ST"]
         colors = [(0, 0, 255), (0, 255, 0), (255, 0, 0), (0, 255, 255)]
 
         for i, pt in enumerate(sorted_pts):
@@ -100,11 +101,11 @@ class UprightTPoseEstimator:
 
     def sort_t_points(self, points):
         pts = np.array(points)
-        bottom_idx = np.argmax(pts[:, 1])
-        bottom = pts[bottom_idx]
-        top_row = np.delete(pts, bottom_idx, axis=0)
-        top_row = top_row[top_row[:, 0].argsort()]
-        return np.array([top_row[1], top_row[0], top_row[2], bottom], dtype=np.float32)
+        stem_idx = np.argmin(pts[:, 1])
+        stem = pts[stem_idx]
+        bar_row = np.delete(pts, stem_idx, axis=0)
+        bar_row = bar_row[bar_row[:, 0].argsort()]
+        return np.array([bar_row[1], bar_row[0], bar_row[2], stem], dtype=np.float32)
 
 def nothing(x):
     pass
