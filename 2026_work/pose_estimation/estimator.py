@@ -28,6 +28,10 @@ class UprightTPoseEstimator:
 
         # 2. Thresholding (Intermediary 1)
         _, mask = cv2.threshold(gray, thresh_val, 255, cv2.THRESH_BINARY)
+        # Remove small noise and fill tiny gaps before contouring.
+        kernel = np.ones((3, 3), np.uint8)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel, iterations=1)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=1)
 
         # 3. Blob detection
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -36,22 +40,35 @@ class UprightTPoseEstimator:
         areas = []
         circularities = []
         debug_blob_frame = frame.copy()
+        min_area = 5.0
+        min_circularity = 0.45
+        min_solidity = 0.8
+        max_aspect_ratio = 1.6
         for cnt in contours:
             area = cv2.contourArea(cnt)
-            if area > 1:  # Low threshold for distant markers
-                M = cv2.moments(cnt)
-                if M["m00"] != 0:
-                    cX = M["m10"] / M["m00"]
-                    cY = M["m01"] / M["m00"]
-                    centers.append([cX, cY])
-                    areas.append(area)
-                    peri = cv2.arcLength(cnt, True)
-                    if peri > 0:
-                        circularity = 4.0 * np.pi * area / (peri * peri)
-                    else:
-                        circularity = 0.0
-                    circularities.append(circularity)
-                    cv2.circle(debug_blob_frame, (int(cX), int(cY)), 5, (0, 255, 255), 1)
+            if area < min_area:
+                continue
+            peri = cv2.arcLength(cnt, True)
+            circularity = 4.0 * np.pi * area / (peri * peri) if peri > 0 else 0.0
+            if circularity < min_circularity:
+                continue
+            x, y, w, h = cv2.boundingRect(cnt)
+            aspect_ratio = max(w, h) / max(1.0, min(w, h))
+            if aspect_ratio > max_aspect_ratio:
+                continue
+            hull = cv2.convexHull(cnt)
+            hull_area = cv2.contourArea(hull)
+            solidity = area / hull_area if hull_area > 0 else 0.0
+            if solidity < min_solidity:
+                continue
+            M = cv2.moments(cnt)
+            if M["m00"] != 0:
+                cX = M["m10"] / M["m00"]
+                cY = M["m01"] / M["m00"]
+                centers.append([cX, cY])
+                areas.append(area)
+                circularities.append(circularity)
+                cv2.circle(debug_blob_frame, (int(cX), int(cY)), 5, (0, 255, 255), 1)
         # return frame, mask, debug_blob_frame
         # Need exactly 4 blobs
         if len(centers) < 4:
