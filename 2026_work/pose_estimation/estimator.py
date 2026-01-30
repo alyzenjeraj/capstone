@@ -46,7 +46,7 @@ class UprightTPoseEstimator:
         # Need exactly 4 blobs
         if len(centers) != 4:
             print(f"Detected {len(centers)} blobs, need 4.")
-        #     return None, None, None
+            return None, None, None
 
         # 4. PnP Calculation
         centers = np.array(centers, dtype=np.float32)
@@ -121,22 +121,24 @@ if __name__ == "__main__":
     # Your gst-launch command translated to an OpenCV-friendly pipeline:
     # - replace autovideosink with appsink
     # - add drop=true and sync=false to keep latency low
-    gst_pipeline = (
-        "rtspsrc location=rtsp://127.0.0.1:8554/baseaxipcie1000120000rp1i2c88000imx7081a "
-        "latency=0 is-live=true ! "
-        "queue ! "
-        "decodebin ! "
-        "videoconvert ! "
-        "appsink drop=true sync=false"
-    )
+    # gst_pipeline = (
+    #     "rtspsrc location=rtsp://127.0.0.1:8554/baseaxipcie1000120000rp1i2c88000imx7081a "
+    #     "latency=0 is-live=true ! "
+    #     "queue ! "
+    #     "decodebin ! "
+    #     "videoconvert ! "
+    #     "appsink drop=true sync=false"
+    # )
 
-    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|max_delay;0"
+    # os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|max_delay;0"
 
-    RTSP_URL = "rtsp://192.168.137.108:8554/baseaxipcie1000120000rp1i2c88000imx7081a"
+    # RTSP_URL = "rtsp://192.168.137.108:8554/baseaxipcie1000120000rp1i2c88000imx7081a"
 
-    cap = cv2.VideoCapture(RTSP_URL, cv2.CAP_FFMPEG)
+    # cap = cv2.VideoCapture(RTSP_URL, cv2.CAP_FFMPEG)
 
     # cap = cv2.VideoCapture(gst_pipeline, cv2.CAP_GSTREAMER)
+
+    cap = cv2.VideoCapture(2)
     if not cap.isOpened():
         raise RuntimeError(
             "Failed to open GStreamer pipeline in OpenCV.\n"
