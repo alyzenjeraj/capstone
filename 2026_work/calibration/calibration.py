@@ -3,6 +3,8 @@ import cv2
 import glob
 import json
 
+
+
 class CameraCalibrator:
     def __init__(self, board_shape=(9, 6), square_size=2.5):
         """
@@ -30,6 +32,9 @@ class CameraCalibrator:
         gray = None
         for fname in images:
             img = cv2.imread(fname)
+            if img is None:
+                print(f"Warning: couldn't read image '{fname}' — skipping")
+                continue
             gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
 
             # Find the chess board corners

@@ -3,6 +3,31 @@ import numpy as np
 import json
 import os
 import itertools
+import time
+
+from picamera2 import Picamera2
+
+
+class PiCameraFrameSource:
+    def __init__(self, size=(2304, 1296), fps=30):
+        self.picam2 = Picamera2()
+        config = self.picam2.create_video_configuration(
+            main={"size": size, "format": "BGR888"},
+            controls={"FrameRate": fps},
+        )
+        self.picam2.configure(config)
+        self.picam2.start()
+        self.picam2.set_controls({"ExposureTime": 300})
+        time.sleep(0.5)
+
+    def read(self):
+        rgb = self.picam2.capture_array()
+        rgb = cv2.resize(rgb, (640, 480))
+        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        return True, bgr
+
+    def release(self):
+        self.picam2.stop()
 
 class UprightTPoseEstimator:
     def __init__(self, camera_matrix, dist_coeffs):
@@ -14,7 +39,7 @@ class UprightTPoseEstimator:
         self.model_points = np.array([
             (0.0,   0.0, 0.0),   # Bar-Middle (BM) - Origin
             (-5.0,  0.0, 0.0),   # Bar-Left (BL)
-            (5.0,   0.0, 0.0),   # Bar-Right (BR)
+            (10.0,   0.0, 0.0),   # Bar-Right (BR)
             (0.0, -10.0, 0.0)    # Stem-Top (ST)
         ], dtype=np.float32)
 
@@ -130,6 +155,8 @@ class UprightTPoseEstimator:
                 cv2.putText(frame, str(i), tuple(pt.astype(int)),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
 
+            print(tvec)
+
         return frame, mask, debug_blob_frame
 
     def sort_t_points(self, points):
@@ -229,19 +256,21 @@ if __name__ == "__main__":
 
     # cap = cv2.VideoCapture(gst_pipeline, cv2.CAP_GSTREAMER)
 
-    cap = cv2.VideoCapture(2)
-    if not cap.isOpened():
-        raise RuntimeError(
-            "Failed to open GStreamer pipeline in OpenCV.\n"
-            "Tip: confirm OpenCV was built with GStreamer support, and test the RTSP stream with gst-launch."
-        )
+    # cap = cv2.VideoCapture(2)
+    # if not cap.isOpened():
+    #     raise RuntimeError(
+    #         "Failed to open GStreamer pipeline in OpenCV.\n"
+    #         "Tip: confirm OpenCV was built with GStreamer support, and test the RTSP stream with gst-launch."
+    #     )
+
+    cam = PiCameraFrameSource(size=(1640, 1232), fps=30)
 
     # Create a tuning window
     cv2.namedWindow("Tuning")
-    cv2.createTrackbar("Threshold", "Tuning", 200, 255, nothing)
+    cv2.createTrackbar("Threshold", "Tuning", 240, 255, nothing)
 
     while True:
-        ret, frame = cap.read()
+        ret, frame = cam.read()
         if not ret:
             break
 
@@ -256,5 +285,5 @@ if __name__ == "__main__":
         if cv2.waitKey(1) & 0xFF == ord('q'):
             break
 
-    cap.release()
+    cam.release()
     cv2.destroyAllWindows()
